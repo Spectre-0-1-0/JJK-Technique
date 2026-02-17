@@ -1,0 +1,776 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JJK Visualizer - Sukuna Fuga</title>
+    <style>
+        body {
+            margin: 0;
+            background: #000;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        #overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            z-index: 10;
+            pointer-events: none;
+            text-shadow: 0 0 10px rgba(0, 0, 0, 0.8);
+        }
+
+        #technique-name {
+            font-size: 2.5em;
+            font-weight: bold;
+            letter-spacing: 2px;
+            margin-bottom: 5px;
+            transition: all 0.3s ease;
+        }
+
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 240px;
+            height: 180px;
+            border: 2px solid rgba(255, 255, 255, 0.2);
+            border-radius: 10px;
+            overflow: hidden;
+            z-index: 10;
+            transform: scaleX(-1);
+            /* Mirror camera */
+        }
+
+        canvas#hand-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        video#webcam {
+            display: none;
+        }
+
+        #loading {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: #fff;
+            z-index: 100;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        /* Fuga Charge Meter */
+        #charge-meter {
+            position: absolute;
+            bottom: 220px;
+            right: 20px;
+            width: 240px;
+            height: 10px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 5px;
+            overflow: hidden;
+            border: 1px solid rgba(255, 68, 0, 0.3);
+        }
+
+        #charge-fill {
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(90deg, #ff4400, #ffaa00);
+            box-shadow: 0 0 10px #ff4400;
+            transition: width 0.1s linear;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="loading">
+        <h1>呪術廻戦 - VISUALIZER</h1>
+        <p id="loading-status">Initializing Domain Expansion...</p>
+    </div>
+
+    <div id="overlay">
+        <div id="technique-name">NEUTRAL STATE</div>
+        <div style="font-size: 0.8em; opacity: 0.7;">SUKUNA | GOJO | MAHORAGA</div>
+    </div>
+
+    <div id="charge-meter" class="hidden">
+        <div id="charge-fill"></div>
+    </div>
+
+    <div id="video-container">
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="hand-canvas"></canvas>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // ========================================
+        // 1. SCENE SETUP
+        // ========================================
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 100;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // Post-processing
+        const renderScene = new RenderPass(scene, camera);
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = 0;
+        bloomPass.strength = 1.0;
+        bloomPass.radius = 0.5;
+
+        const composer = new EffectComposer(renderer);
+        composer.addPass(renderScene);
+        composer.addPass(bloomPass);
+
+        // ========================================
+        // 2. PARTICLE SYSTEM
+        // ========================================
+        const PARTICLE_COUNT = 20000;
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const colors = new Float32Array(PARTICLE_COUNT * 3);
+        const sizes = new Float32Array(PARTICLE_COUNT);
+
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+        // Create a circular texture for the particles
+        function createCircleTexture() {
+            const size = 64;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(0.5, 'rgba(255,255,255,0.8)');
+            gradient.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, size, size);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        const material = new THREE.PointsMaterial({
+            size: 1.5,
+            vertexColors: true,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            sizeAttenuation: true,
+            map: createCircleTexture()
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        const velocities = new Float32Array(PARTICLE_COUNT * 3);
+        const targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+        const targetColors = new Float32Array(PARTICLE_COUNT * 3);
+        const targetSizes = new Float32Array(PARTICLE_COUNT);
+
+        let currentTechnique = 'neutral';
+        let previousTechnique = 'neutral';
+        let screenShakeIntensity = 0;
+        let time = 0;
+
+        // Helper: Get hand position vector (Precise Mapping)
+        function getHandVector(landmarks) {
+            if (!landmarks) return null;
+            const p = landmarks[8]; // Index tip
+            const aspect = window.innerWidth / window.innerHeight;
+            // Precise vertical height at Z=100 for 75 deg FOV
+            const vHeight = 2 * 100 * Math.tan((75 * 0.5) * Math.PI / 180);
+            const vWidth = vHeight * aspect;
+
+            // Map p.x/p.y [0,1] to scene coordinates
+            // (0.5 - p.x) mirrors the screen-left to scene-left correctly
+            const x = (0.5 - p.x) * vWidth;
+            const y = (0.5 - p.y) * vHeight;
+            return new THREE.Vector3(x, y, 0);
+        }
+
+        // ========================================
+        // 3. TECHNIQUE GENERATORS
+        // ========================================
+
+        function getNeutral(i) {
+            const i3 = i * 3;
+            // Use index as a pseudo-seed for stability
+            const phi = Math.acos(2 * (i / PARTICLE_COUNT) - 1);
+            const theta = (i * 0.1) + time * 0.1;
+            const radius = 22 + Math.sin(i * 0.5) * 2;
+
+            positions[i3] = radius * Math.sin(phi) * Math.cos(theta);
+            positions[i3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
+            positions[i3 + 2] = radius * Math.cos(phi);
+
+            colors[i3] = 0.4; colors[i3 + 1] = 0.6; colors[i3 + 2] = 1.0;
+            sizes[i] = 1.2;
+        }
+
+        // Blue: Centers on Left Hand
+        function getBlue(i, leftHandPos) {
+            const i3 = i * 3;
+            const progress = i / PARTICLE_COUNT;
+
+            // Base center is the hand position
+            const cx = leftHandPos ? leftHandPos.x : 0;
+            const cy = leftHandPos ? leftHandPos.y : 0;
+
+            if (progress < 0.1) {
+                // Core
+                const radius = Math.random() * 5;
+                const phi = Math.acos(2 * Math.random() - 1);
+                const theta = Math.random() * Math.PI * 2;
+                positions[i3] = cx + radius * Math.sin(phi) * Math.cos(theta);
+                positions[i3 + 1] = cy + radius * Math.sin(phi) * Math.sin(theta);
+                positions[i3 + 2] = radius * Math.cos(phi);
+                colors[i3] = 0.0; colors[i3 + 1] = 0.8; colors[i3 + 2] = 1.0;
+                sizes[i] = 2.0;
+            } else {
+                // Spiral arms
+                const angle = (progress * 15) + time * 2;
+                const radius = 30 - (progress * 25);
+                positions[i3] = cx + radius * Math.cos(angle);
+                positions[i3 + 1] = cy + radius * Math.sin(angle);
+                positions[i3 + 2] = (Math.random() - 0.5) * 10;
+                // Add velocity trail effect
+                colors[i3] = 0.0; colors[i3 + 1] = 0.4; colors[i3 + 2] = 0.8;
+                sizes[i] = 1.0;
+            }
+        }
+
+        // Red: Centers on Right Hand
+        function getRed(i, rightHandPos) {
+            const i3 = i * 3;
+            const progress = i / PARTICLE_COUNT;
+
+            const cx = rightHandPos ? rightHandPos.x : 0;
+            const cy = rightHandPos ? rightHandPos.y : 0;
+
+            const radius = 2 + (progress * 50);
+            const angle = progress * 15 + time; // Adding time for rotation
+
+            positions[i3] = cx + radius * Math.cos(angle);
+            positions[i3 + 1] = cy + radius * Math.sin(angle);
+            positions[i3 + 2] = (Math.random() - 0.5) * 5;
+
+            colors[i3] = 1.0; colors[i3 + 1] = 0.2; colors[i3 + 2] = 0.1;
+            sizes[i] = 1.5;
+        }
+
+        // Dual: Splits particles between Left and Right hands
+        function getDual(i, leftHandPos, rightHandPos) {
+            const i3 = i * 3;
+            if (i < PARTICLE_COUNT / 2) {
+                // First half -> Blue behavior (Left Hand)
+                // Normalize i for the first half 0..0.5
+                const p2 = i * 2;
+                getBlue(p2, leftHandPos); // Reuse getBlue logic but mapped
+                // Fix map issues manually for simpler code:
+                const cx = leftHandPos ? leftHandPos.x : -30;
+                const cy = leftHandPos ? leftHandPos.y : 0;
+                const progress = i / (PARTICLE_COUNT / 2);
+                const angle = (progress * 15) + time * 3;
+                const radius = 25 - (progress * 20);
+                positions[i3] = cx + radius * Math.cos(angle);
+                positions[i3 + 1] = cy + radius * Math.sin(angle);
+                positions[i3 + 2] = 0;
+                colors[i3] = 0.0; colors[i3 + 1] = 0.8; colors[i3 + 2] = 1.0;
+            } else {
+                // Second half -> Red behavior (Right Hand)
+                const cx = rightHandPos ? rightHandPos.x : 30;
+                const cy = rightHandPos ? rightHandPos.y : 0;
+                const progress = (i - PARTICLE_COUNT / 2) / (PARTICLE_COUNT / 2);
+                const radius = 5 + (progress * 40);
+                const angle = progress * 15 - time * 3;
+                positions[i3] = cx + radius * Math.cos(angle);
+                positions[i3 + 1] = cy + radius * Math.sin(angle);
+                positions[i3 + 2] = 0;
+                colors[i3] = 1.0; colors[i3 + 1] = 0.2; colors[i3 + 2] = 0.1;
+            }
+        }
+
+        function getPurple(i, time, centerPos) {
+            const i3 = i * 3;
+            const cx = centerPos ? centerPos.x : 0;
+            const cy = centerPos ? centerPos.y : 0;
+
+            // Chaotic orb at merge point
+            const progress = i / PARTICLE_COUNT;
+            const radius = 10 + Math.sin(time * 10 + i * 0.1) * 30; // Faster pulse
+            const angle = i * 0.01 + time * 5; // Faster spin
+
+            positions[i3] = cx + radius * Math.cos(angle);
+            positions[i3 + 1] = cy + radius * Math.sin(angle);
+            positions[i3 + 2] = (Math.random() - 0.5) * 40;
+
+            colors[i3] = 0.6; colors[i3 + 1] = 0.0; colors[i3 + 2] = 1.0;
+            sizes[i] = 2.5;
+        }
+
+        function getInfiniteVoid(i, time) {
+            const i3 = i * 3;
+            // Constant flow upwards
+            const progress = i / PARTICLE_COUNT;
+            const phi = Math.acos(2 * Math.random() - 1);
+            const theta = Math.random() * Math.PI * 2;
+            const radius = 50 + Math.random() * 50;
+
+            positions[i3] = radius * Math.sin(phi) * Math.cos(theta);
+            positions[i3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
+            positions[i3 + 2] = radius * Math.cos(phi);
+
+            const twinkle = Math.sin(time * 3 + i) * 0.5 + 0.5;
+            colors[i3] = twinkle * 0.8; colors[i3 + 1] = twinkle; colors[i3 + 2] = 1.0;
+            sizes[i] = 0.8;
+        }
+
+        function getShrine(i) {
+            const i3 = i * 3;
+            // Simple architectural forms
+            const x = (Math.random() - 0.5) * 120;
+            const z = (Math.random() - 0.5) * 120;
+            positions[i3] = x;
+            positions[i3 + 1] = -30 + Math.random() * 5; // Floor
+            positions[i3 + 2] = z;
+            if (i % 50 === 0) { // Pillars
+                positions[i3 + 1] = -30 + Math.random() * 60;
+            }
+            colors[i3] = 0.5; colors[i3 + 1] = 0.0; colors[i3 + 2] = 0.0;
+            sizes[i] = 1.2;
+        }
+
+        function getMahoraga(i, time) {
+            // Big wheel spinning
+            const i3 = i * 3;
+            const wheelRadius = 35;
+            const angle = (i / PARTICLE_COUNT) * Math.PI * 2 * 8 + time * 2; // 8 spokes visual
+
+            const r = (i % 100) / 100 * wheelRadius; // Fill spokes
+
+            positions[i3] = r * Math.cos(angle);
+            positions[i3 + 1] = 30 + Math.sin(angle * 4) * 5; // Wobble
+            positions[i3 + 2] = r * Math.sin(angle);
+
+            colors[i3] = 1.0; colors[i3 + 1] = 0.8; colors[i3 + 2] = 0.2;
+            sizes[i] = 1.5;
+        }
+
+        // Fuga state
+        let fugaChargeProgress = 0;
+        let fugaCharging = false;
+        let fugaActive = false;
+        let fugaGestureFrames = 0;
+        let fugaActivationTime = 0;
+        const FUGA_CHARGE_TIME = 1500;
+        const FUGA_MIN_ACTIVE = 3000;
+
+        function updateFuga() {
+            const isFuga = isFugaGesture();
+            const meter = document.getElementById('charge-meter');
+            const fill = document.getElementById('charge-fill');
+
+            if (isFuga) {
+                fugaGestureFrames++;
+                if (fugaGestureFrames > 10 && !fugaActive) {
+                    fugaCharging = true;
+                    meter.classList.remove('hidden');
+                }
+            } else {
+                fugaGestureFrames = 0;
+                if (!fugaActive || (Date.now() - fugaActivationTime > FUGA_MIN_ACTIVE)) {
+                    fugaCharging = false;
+                    fugaActive = false;
+                    fugaChargeProgress = 0;
+                    meter.classList.add('hidden');
+                }
+            }
+
+            if (fugaCharging && !fugaActive) {
+                fugaChargeProgress += 16.67;
+                const percent = Math.min((fugaChargeProgress / FUGA_CHARGE_TIME) * 100, 100);
+                fill.style.width = percent + '%';
+
+                if (fugaChargeProgress >= FUGA_CHARGE_TIME) {
+                    fugaActive = true;
+                    fugaCharging = false;
+                    fugaActivationTime = Date.now();
+                }
+            }
+        }
+
+        function getFuga(i, time, leftVec, rightVec) {
+            const i3 = i * 3;
+            const progress = i / PARTICLE_COUNT;
+            const intensity = fugaActive ? 1.5 : (fugaChargeProgress / FUGA_CHARGE_TIME);
+
+            // Back of arrow = Right Hand (Gun), Front = Left Hand (Open)
+            const pStart = rightVec || new THREE.Vector3(30, 0, 0);
+            const pEnd = leftVec || new THREE.Vector3(-30, 0, 0);
+            const dir = new THREE.Vector3().subVectors(pEnd, pStart);
+            const len = dir.length();
+
+            // Per-particle classification
+            if (i < PARTICLE_COUNT * 0.2) {
+                // ARROW HEAD (Cone at the tip)
+                const hProgress = i / (PARTICLE_COUNT * 0.2);
+                const tipRadius = hProgress * 8;
+                const angle = hProgress * 50 + time * 10;
+                const jitter = (Math.random() - 0.5) * 2;
+
+                // Position along the very end of the line
+                const posOnLine = 1.0 - (hProgress * 0.15); // Top 15% of arrow length
+                const pt = new THREE.Vector3().copy(pStart).addScaledVector(dir, posOnLine);
+
+                // Add radial offset (cone shape)
+                const perp = new THREE.Vector3(0, 1, 0).cross(dir).normalize();
+                const up = new THREE.Vector3().crossVectors(dir, perp).normalize();
+
+                positions[i3] = pt.x + (perp.x * Math.cos(angle) + up.x * Math.sin(angle)) * tipRadius + jitter;
+                positions[i3 + 1] = pt.y + (perp.y * Math.cos(angle) + up.y * Math.sin(angle)) * tipRadius + jitter;
+                positions[i3 + 2] = pt.z + (perp.z * Math.cos(angle) + up.z * Math.sin(angle)) * tipRadius + jitter;
+
+                colors[i3] = 1.0; colors[i3 + 1] = 0.8; colors[i3 + 2] = 0.2; // Bright yellow/white
+                sizes[i] = 2.5 * intensity;
+
+            } else if (i < PARTICLE_COUNT * 0.6) {
+                // ARROW SHAFT (Burning cylinder)
+                const sProgress = (i - PARTICLE_COUNT * 0.2) / (PARTICLE_COUNT * 0.4);
+                const angle = sProgress * 100 + time * 15;
+                const radius = 2 + Math.sin(time * 20 + sProgress * 10) * 2; // Pulsing fire
+
+                const pt = new THREE.Vector3().copy(pStart).addScaledVector(dir, sProgress * 0.9); // 90% of length
+
+                const perp = new THREE.Vector3(0, 1, 0).cross(dir).normalize();
+                const up = new THREE.Vector3().crossVectors(dir, perp).normalize();
+
+                positions[i3] = pt.x + (perp.x * Math.cos(angle) + up.x * Math.sin(angle)) * radius;
+                positions[i3 + 1] = pt.y + (perp.y * Math.cos(angle) + up.y * Math.sin(angle)) * radius;
+                positions[i3 + 2] = pt.z + (perp.z * Math.cos(angle) + up.z * Math.sin(angle)) * radius;
+
+                colors[i3] = 1.0; colors[i3 + 1] = 0.4; colors[i3 + 2] = 0.0; // Orange
+                sizes[i] = 1.5 * intensity;
+
+            } else {
+                // EMBERS / FLAMES (Flickering and drifting behind)
+                const eProgress = (i - PARTICLE_COUNT * 0.6) / (PARTICLE_COUNT * 0.4);
+                const linePos = Math.random();
+                const drift = (Math.sin(time * 5 + i) * 10);
+                const pt = new THREE.Vector3().copy(pStart).addScaledVector(dir, linePos);
+
+                // Drift backwards (away from dir)
+                const backwards = new THREE.Vector3().copy(dir).normalize().multiplyScalar(-eProgress * 40);
+
+                positions[i3] = pt.x + backwards.x + (Math.random() - 0.5) * 15;
+                positions[i3 + 1] = pt.y + backwards.y + (Math.random() - 0.5) * 15 + drift;
+                positions[i3 + 2] = pt.z + backwards.z + (Math.random() - 0.5) * 15;
+
+                colors[i3] = 1.0;
+                colors[i3 + 1] = Math.random() * 0.3; // Deep red/orange
+                colors[i3 + 2] = 0.0;
+                sizes[i] = Math.random() * 2 * intensity;
+            }
+        }
+
+        // ========================================
+        // 4. GESTURE DETECTION
+        // ========================================
+        let leftHandGesture = null;
+        let rightHandGesture = null;
+        let leftHandLandmarks = null;
+        let rightHandLandmarks = null;
+
+        function isIndexUp(landmarks) {
+            if (!landmarks) return false;
+            // Precise index tip vs base comparison
+            const indexTip = landmarks[8];
+            const indexBase = landmarks[6];
+            const middleTip = landmarks[12];
+
+            // Index is "up" if its tip is significantly above its base
+            const extended = indexTip.y < indexBase.y - 0.05;
+            // Middle is "not extended" if its tip is below its base or near it
+            const middleExtended = middleTip.y < landmarks[10].y - 0.02;
+
+            return extended && !middleExtended;
+        }
+
+        function isOpen(landmarks) {
+            if (!landmarks) return false;
+            return landmarks[8].y < landmarks[6].y && landmarks[12].y < landmarks[10].y && landmarks[16].y < landmarks[14].y;
+        }
+
+        // Thumb and Index extended (L shape / Gun)
+        function isGun(landmarks) {
+            if (!landmarks) return false;
+            return landmarks[8].y < landmarks[6].y // Index up
+                && landmarks[4].x < landmarks[3].x // Thumb out (approx check, depends on hand side but relative to palm)
+                && landmarks[12].y > landmarks[10].y; // Middle down
+        }
+
+        function isFist(landmarks) {
+            if (!landmarks) return false;
+            return landmarks[8].y > landmarks[6].y && landmarks[12].y > landmarks[10].y;
+        }
+
+        function isPrayerGesture() {
+            if (!leftHandLandmarks || !rightHandLandmarks) return false;
+            const dist = getHandDistance();
+            // Prayer: hands extremely close + open
+            return dist < 0.1 && isOpen(leftHandLandmarks) && isOpen(rightHandLandmarks);
+        }
+
+        function isBothOpen() {
+            return isOpen(leftHandLandmarks) && isOpen(rightHandLandmarks);
+        }
+
+        function getHandDistance() {
+            if (!leftHandLandmarks || !rightHandLandmarks) return 100;
+            // Distance between index bases or wrists (0)
+            const dx = leftHandLandmarks[0].x - rightHandLandmarks[0].x;
+            const dy = leftHandLandmarks[0].y - rightHandLandmarks[0].y;
+            return Math.sqrt(dx * dx + dy * dy);
+        }
+
+        function isFugaGesture() {
+            if (!leftHandLandmarks || !rightHandLandmarks) return false;
+            // Right Hand Gun + Left Hand Open (distinct "Arrow Pull" or "Open" stance)
+            // Or easier: Right Hand Gun + Left Hand Gun (Both Gun) -> Box
+            // User asked for differentiation.
+            // Let's do: Right Hand Gun + Left Open.
+            return isGun(rightHandLandmarks) && isOpen(leftHandLandmarks);
+        }
+
+        function isPurpleMerge() {
+            if (!leftHandLandmarks || !rightHandLandmarks) return false;
+            return isIndexUp(leftHandLandmarks) && isIndexUp(rightHandLandmarks);
+        }
+
+        function getCurrentTechnique() {
+            if (fugaActive || fugaCharging) return 'fuga';
+            if (isFugaGesture()) return 'fuga'; // Trigger start
+
+            // Mahoraga: Both Fists
+            if (leftHandLandmarks && rightHandLandmarks && isFist(leftHandLandmarks) && isFist(rightHandLandmarks)) return 'mahoraga';
+
+            // Shrine: Prayer
+            if (isPrayerGesture()) return 'shrine';
+
+            // Void: Both Open (but not Prayer, dist > 0.1)
+            if (isBothOpen() && getHandDistance() > 0.1) return 'void';
+
+            // Purple Logic
+            if (isPurpleMerge()) {
+                const dist = getHandDistance();
+                if (dist < 0.15) return 'purple'; // Close -> Merge
+                return 'dual'; // Far -> Separate Blue/Red
+            }
+
+            if (leftHandLandmarks && isIndexUp(leftHandLandmarks)) return 'blue';
+            if (rightHandLandmarks && isIndexUp(rightHandLandmarks)) return 'red';
+
+            return 'neutral';
+        }
+
+        // ========================================
+        // 5. ANIMATION LOOP
+        // ========================================
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.016;
+
+            updateFuga();
+            currentTechnique = getCurrentTechnique();
+
+            if (currentTechnique !== previousTechnique) {
+                updateTechniqueDisplay(currentTechnique);
+                updateVisualEffects(currentTechnique);
+                previousTechnique = currentTechnique;
+            }
+
+            // Pre-calculate hand vectors
+            const leftVec = getHandVector(leftHandLandmarks);
+            const rightVec = getHandVector(rightHandLandmarks);
+
+            // Merge point for Purple
+            let centerVec = null;
+            if (leftVec && rightVec) {
+                centerVec = new THREE.Vector3().addVectors(leftVec, rightVec).multiplyScalar(0.5);
+            }
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+
+                // Save starting position
+                const oldX = positions[i3];
+                const oldY = positions[i3 + 1];
+                const oldZ = positions[i3 + 2];
+                const oldR = colors[i3];
+                const oldG = colors[i3 + 1];
+                const oldB = colors[i3 + 2];
+                const oldS = sizes[i];
+
+                switch (currentTechnique) {
+                    case 'blue': if (leftVec) getBlue(i, leftVec); else getNeutral(i); break;
+                    case 'red': if (rightVec) getRed(i, rightVec); else getNeutral(i); break;
+                    case 'dual': getDual(i, leftVec, rightVec); break;
+                    case 'purple': getPurple(i, time, centerVec); break;
+                    case 'void': getInfiniteVoid(i, time); break;
+                    case 'shrine': getShrine(i); break;
+                    case 'mahoraga': getMahoraga(i, time); break;
+                    case 'fuga': getFuga(i, time, leftVec, rightVec); break;
+                    default: getNeutral(i); break;
+                }
+
+                // Smooth following
+                let lerp = (['blue', 'red', 'dual', 'purple'].includes(currentTechnique)) ? 0.7 : 0.1;
+
+                positions[i3] = oldX + (positions[i3] - oldX) * lerp;
+                positions[i3 + 1] = oldY + (positions[i3 + 1] - oldY) * lerp;
+                positions[i3 + 2] = oldZ + (positions[i3 + 2] - oldZ) * lerp;
+
+                colors[i3] = oldR + (colors[i3] - oldR) * 0.1;
+                colors[i3 + 1] = oldG + (colors[i3 + 1] - oldG) * 0.1;
+                colors[i3 + 2] = oldB + (colors[i3 + 2] - oldB) * 0.1;
+                sizes[i] = oldS + (sizes[i] - oldS) * 0.1;
+            }
+
+            material.size = 1.5 + Math.sin(time) * 0.2; // Subtle pulsing
+            geometry.attributes.position.needsUpdate = true;
+            geometry.attributes.color.needsUpdate = true;
+            geometry.attributes.size.needsUpdate = true;
+
+            composer.render();
+        }
+
+        function updateTechniqueDisplay(tech) {
+            const el = document.getElementById('technique-name');
+            const names = {
+                'neutral': 'NEUTRAL STATE',
+                'blue': '蒼 - BLUE (Left Index)',
+                'red': '赫 - RED (Right Index)',
+                'dual': '蒼 & 赫 - DUAL ACTIVATION',
+                'purple': '茈 - PURPLE (Merge)',
+                'void': '無量空処 - VOID (Both Open)',
+                'shrine': '伏魔御厨子 - SHRINE (Prayer)',
+                'mahoraga': '魔虚羅 - MAHORAGA (Both Fists)',
+                'fuga': '■開■ - FUGA (R-Gun + L-Open)'
+            };
+            el.textContent = names[tech] || 'NEUTRAL STATE';
+            const techColors = {
+                'blue': '#00aaff', 'red': '#ff3333', 'purple': '#aa00ff', 'dual': '#ff00ff',
+                'void': '#ffffff', 'shrine': '#ff0000', 'mahoraga': '#ffdd00',
+                'fuga': '#ffaa00', 'neutral': '#ffffff'
+            };
+            el.style.color = techColors[tech] || '#ffffff';
+        }
+
+        function updateVisualEffects(tech) {
+            const strengths = { 'purple': 3.5, 'fuga': 4.0, 'void': 2.5, 'shrine': 2.0, 'neutral': 1.0, 'dual': 2.5 };
+            bloomPass.strength = strengths[tech] || 1.5;
+        }
+
+        // ========================================
+        // 6. MEDIAPIPE SETUP
+        // ========================================
+        const videoElement = document.getElementById('webcam');
+        const canvasElement = document.getElementById('hand-canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults((results) => {
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            leftHandLandmarks = null;
+            rightHandLandmarks = null;
+
+            if (results.multiHandLandmarks) {
+                // Determine Left/Right based on x-coord relative to each other if handedness fails, 
+                // but handedness usually works.
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    const landmarks = results.multiHandLandmarks[i];
+                    const label = results.multiHandedness[i].label; // Left/Right
+
+                    if (label === 'Left') leftHandLandmarks = landmarks;
+                    else rightHandLandmarks = landmarks;
+
+                    drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: '#ffffff', lineWidth: 2 });
+                    drawLandmarks(canvasCtx, landmarks, { color: '#ff0000', lineWidth: 1 });
+                }
+            }
+        });
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({ image: videoElement });
+            },
+            width: 640,
+            height: 480
+        });
+
+        cameraUtils.start().then(() => {
+            document.getElementById('loading').classList.add('hidden');
+            animate();
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+    </script>
+</body>
+
+</html>
